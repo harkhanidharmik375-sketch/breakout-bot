@@ -1,9 +1,9 @@
-name: Masterpiece Live Runner
+name: Apex SMC V4.1 Live Runner
 
 on:
   schedule:
-    # 03:45 UTC = 09:15 AM IST (Market Opening)
-    - cron: '45 3 * * 1-5'
+    # 03:30 UTC = 09:00 AM IST (Runs 6 hours non-stop through 3:30 PM!)
+    - cron: '30 3 * * 1-5'
   workflow_dispatch:
 
 jobs:
@@ -22,7 +22,7 @@ jobs:
       - name: Install Dependencies
         run: pip install -r requirements.txt
 
-      - name: Run 5-Hour Continuous Live Engine
+      - name: Run 6-Hour Cloud Loop
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
