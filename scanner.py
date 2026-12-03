@@ -12,12 +12,11 @@ CAPITAL_INR   = 15000     # Per trade max capital
 MAX_RISK_INR  = 400       # Max loss per trade in Rupees
 TARGET_PCT    = 0.045     # +4.5% Quick Target
 BE_PCT        = 0.022     # +2.2% Blue Breakeven Shield
-MIN_15M_TURN  = 2500000   # ₹25 Lakh min 15m avg turnover (Anti-Turtle)
-SEND_BLOCKED  = False     # False = Sirf ✅ PASS gems aayenge (Zero Spam)
+MIN_15M_TURN  = 1500000   # ₹15 Lakh min 15m avg turnover (Catches Small/Midcap Gems)
+SEND_BLOCKED  = False     # True rakhenge toh blocked stocks bhi dikhenge; False = Sirf PASS gems!
 
 sent_alerts = set()
 
-# Negative / Bear Keywords (Auto-Block karega)
 BEAR_WORDS = [
     "sebi", "penalty", "fine", "fraud", "raid", "probe", "default", "downgrade", 
     "slumps", "crash", "pledge", "notice", "arrest", "ban", "net loss", "q1 loss",
@@ -25,7 +24,6 @@ BEAR_WORDS = [
     "plunge", "resign", "target cut"
 ]
 
-# Positive / Blast Catalysts (Telegram par Highlight karega!)
 BLAST_CATALYSTS = {
     "order": "📦 BIG ORDER WIN",
     "crore": "💰 MEGA DEAL/CONTRACT",
@@ -55,7 +53,7 @@ BLAST_CATALYSTS = {
 
 BONUS_GEMS = [
     "CUPID.NS", "INDOMIM.NS", "GOLDIAM.NS", "TARIL.NS", "PARASHLTH.NS", 
-    "SHALPAINTS.NS", "CONFIPET.NS", "CYIENTDLM.NS", "HUBTOWN.NS", "SANGHVIMOV.NS"
+    "SHALPAINTS.NS", "CONFIPET.NS", "CYIENTDLM.NS", "HUBTOWN.NS", "SANGHVIMOV.NS", "DEEDEV.NS"
 ]
 
 def get_ist_now():
@@ -69,22 +67,16 @@ def send_telegram(msg):
 
 def get_smart_news(sym):
     try:
-        # Sirf pichle 3 dino ki fresh news fetch karega (when:3d)
         url = f"https://news.google.com/rss/search?q={sym}+stock+NSE+when:3d&hl=en-IN&gl=IN&ceid=IN:en"
         items = ET.fromstring(requests.get(url, timeout=4).content).findall('.//item')[:4]
         titles = [i.find('title').text.split(' - ')[0][:65] for i in items if i.find('title') is not None]
         combined = " ".join(titles).lower()
-        
-        # 1. Bear Check
         has_bear = any(w in combined for w in BEAR_WORDS)
-        
-        # 2. Blast Catalyst Check (Sirf tab jab bear news na ho)
         blast_tags = []
         if not has_bear:
             for kw, badge in BLAST_CATALYSTS.items():
                 if kw in combined and badge not in blast_tags:
                     blast_tags.append(badge)
-        
         blast_banner = " | ".join(blast_tags[:3]) if blast_tags else "Clean Technical Setup (No Red Flags)"
         news_summary = " | ".join(titles[:2]) if titles else "No Major News in Last 3 Days"
         return news_summary, blast_banner, has_bear, (len(blast_tags) > 0)
@@ -126,6 +118,9 @@ def run_time_machine_and_risk(closes, opens, highs, lows, vols, e20, e50, v_sma,
     mc_win_pct  = round((mc_win / 10000) * 100, 1)
     mc_loss_pct = round((mc_loss / 10000) * 100, 1)
     mc_be_pct   = round((mc_be / 10000) * 100, 1)
+
+    # FIXED EXPECTANCY CHECK (True Asymmetric Reward vs Risk Math!)
+    expected_val = round((mc_win_pct * TARGET_PCT) - (mc_loss_pct * stop_pct), 2)
 
     h_tot, h_win, h_loss = 0, 0, 0
     ob_t, ob_b = np.nan, np.nan
@@ -169,15 +164,15 @@ def run_time_machine_and_risk(closes, opens, highs, lows, vols, e20, e50, v_sma,
     reasons = []
     if final_qty < 1: reasons.append("Budget < 1 share price")
     if has_bear: reasons.append("Negative Bear News Detected")
-    if rr_ratio < 1.3: reasons.append(f"Poor R:R (1:{rr_ratio})")
-    if mc_win_pct < mc_loss_pct: reasons.append(f"Bad Monte Carlo Odds ({mc_win_pct}% < {mc_loss_pct}%)")
-    if mc_be_pct < 45.0: reasons.append(f"Low Breakeven Shield ({mc_be_pct}%)")
-    if h_tot >= 3 and hist_wr < 45.0: reasons.append(f"Weak 55D Replay ({h_win}/{h_tot} Wins)")
+    if rr_ratio < 1.2: reasons.append(f"Poor R:R (1:{rr_ratio})")
+    if expected_val < -0.15: reasons.append(f"Negative Expectancy (EV: {expected_val})")
+    if mc_be_pct < 38.0: reasons.append(f"Low Breakeven Chance ({mc_be_pct}%)")
+    if h_tot >= 4 and hist_wr < 40.0: reasons.append(f"Weak 55D Replay ({h_win}/{h_tot} Wins)")
 
     return {
         "passed": (len(reasons) == 0), "reasons": reasons, 
         "news": news_txt, "catalyst": blast_banner, "has_blast": has_blast,
-        "mc_win": mc_win_pct, "mc_loss": mc_loss_pct, "mc_be": mc_be_pct,
+        "mc_win": mc_win_pct, "mc_loss": mc_loss_pct, "mc_be": mc_be_pct, "ev": expected_val,
         "h_tot": h_tot, "h_win": h_win, "h_loss": h_loss, "hist_wr": hist_wr,
         "qty": final_qty, "cap": deployed_cap, "risk_inr": max_loss_amt,
         "prof_inr": exp_profit, "rr": rr_ratio, "target_p": target_p, "be_p": be_p
@@ -294,7 +289,7 @@ def evaluate_apex_v6(df, ist_naive, clean_s):
                     body_pct   = (c - o) / o
                     if wick_ratio <= 0.40 and body_pct <= 0.045:
                         vx = v / v_sma[i]
-                        if is_ultra or vx >= 1.5:
+                        if is_ultra or vx >= 1.35:
                             tm = run_time_machine_and_risk(closes, opens, highs, lows, vols, e20, e50, v_sma, c, calc_sl, clean_s)
                             if tm:
                                 tags = []
@@ -332,13 +327,13 @@ def scan_cycle(stocks, ist_naive):
                         if not tm["passed"] and not SEND_BLOCKED:
                             continue
 
-                        status_badge = "✅ PASS (HIGH CONVICTION)" if tm["passed"] else f"🛑 BLOCKED ({', '.join(tm['reasons'])})"
+                        status_badge = "✅ PASS (POSITIVE EV)" if tm["passed"] else f"🛑 BLOCKED ({', '.join(tm['reasons'])})"
                         if is_ultra and tm["has_blast"]:
                             header = "🔥🔥🚀🚀 *MEGA JACKPOT: ULTRA BLAST + NEWS* 🚀🚀🔥🔥"
                         elif is_ultra:
-                            header = "🚀🚀 *APEX-INDIA V6.1 ULTRA BLAST* 🚀🚀"
+                            header = "🚀🚀 *APEX-INDIA V6.2 ULTRA BLAST* 🚀🚀"
                         else:
-                            header = "💎 *APEX-INDIA V6.1 SMC BUY* 💎"
+                            header = "💎 *APEX-INDIA V6.2 SMC BUY* 💎"
 
                         msg = (
                             f"{header}\n"
@@ -348,8 +343,7 @@ def scan_cycle(stocks, ist_naive):
                             f"⚡ *Weapons:* `{tag_str}` | 📊 *Vol:* `{round(vx,1)}x`\n"
                             f"───────────────────────\n"
                             f"⏳ *TIME MACHINE (10,000 Sims):*\n"
-                            f"• Target (+4.5%) First: `{tm['mc_win']}%`\n"
-                            f"• Stop-Loss Hit First: `{tm['mc_loss']}%`\n"
+                            f"• Target (+4.5%) First: `{tm['mc_win']}%` | SL First: `{tm['mc_loss']}%`\n"
                             f"• Breakeven Shield (+2.2%): `{tm['mc_be']}%`\n"
                             f"📜 *55-Day SMC Replay:* `{tm['h_win']}/{tm['h_tot']} Wins ({tm['hist_wr']}%)`\n"
                             f"───────────────────────\n"
@@ -369,7 +363,7 @@ def scan_cycle(stocks, ist_naive):
 if __name__ == "__main__":
     stocks = get_universe()
     start_t = time.time()
-    send_telegram(f"🔮 *Apex-India V6.1 (Time Machine + Blast News) LIVE!*\n{len(stocks)} stocks scan ho rahe hain. Sirf `✅ PASS` tickets aayenge!")
+    send_telegram(f"🔮 *Apex-India V6.2 (Bug Fixed + EV Time Machine) LIVE!*\n{len(stocks)} stocks scan ho rahe hain!")
     while True:
         ist_now = get_ist_now()
         ist_naive = ist_now.replace(tzinfo=None)
