@@ -349,7 +349,7 @@ if __name__ == "__main__":
             break
         scan_cycle(stocks, ist_naive)
         check_telegram_commands()
-        time.sleep(20)y.")
+        time.sleep(20)
             break
         scan_cycle(stocks, ist_naive)
         time.sleep(40)
