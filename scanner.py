@@ -1,407 +1,271 @@
-import os, time, io, warnings, requests, pandas as pd, numpy as np, yfinance as yf
+import os, time, io, warnings, requests
+import pandas as pd
+import numpy as np
+import yfinance as yf
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+
 warnings.filterwarnings('ignore')
 
-BOT_TOKEN     = os.getenv("TELEGRAM_BOT_TOKEN")
-CHAT_ID       = os.getenv("TELEGRAM_CHAT_ID")
-CAPITAL_INR   = 15000
-MAX_RISK_INR  = 500
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+sent_alerts = set()
 
-sent_alerts    = set()
-scanned_bars   = set()
-last_update_id = 0
-
-BEAR_WORDS = [
-    "sebi", "penalty", "fine", "fraud", "raid", "probe", "default", "downgrade", 
-    "slumps", "crash", "pledge", "notice", "arrest", "ban", "net loss", "q1 loss",
-    "q2 loss", "q3 loss", "q4 loss", "posts loss", "stake cut", "promoter sells", 
-    "plunge", "auditor resign", "resigns", "target cut"
-]
-
-BLAST_CATALYSTS = {
-    "order": "📦 BIG ORDER WIN", "crore": "💰 MEGA DEAL", "contract": "📦 CONTRACT WIN",
-    "acquir": "🤝 ACQUISITION", "demerger": "💎 DEMERGER", "merger": "💎 MERGER",
-    "qip": "🏦 QIP FUNDRAISE", "block deal": "🐳 BLOCK DEAL", "bulk deal": "🐳 BULK DEAL",
-    "promoter buys": "🐳 PROMOTER BUY", "hike": "📈 PRICE HIKE", "profit jump": "🚀 PROFIT SURGE",
-    "profit surge": "🚀 PROFIT SURGE", "expansion": "🏭 CAPEX EXPANSION", "capex": "🏭 CAPEX",
-    "buyback": "💵 BUYBACK", "bonus": "🎁 BONUS", "approv": "✅ APPROVAL/NOD"
-}
-
-VIP_GEMS = [
-    "AUGMONT.NS", "INDOMIM.NS", "MILKYMIST.NS", "KANOHAR.NS", "ESDS.NS", 
-    "DPABHUSHAN.NS", "SHAKTIPUMP.NS", "KALYANKJIL.NS", "CUPID.NS", "RAYMOND.NS", 
-    "TECHM.NS", "CRAFTSMAN.NS", "GOLDIAM.NS", "TARIL.NS", "PARASHLTH.NS", 
-    "SHALPAINTS.NS", "CONFIPET.NS", "CYIENTDLM.NS", "HUBTOWN.NS", "SANGHVIMOV.NS", 
-    "DEEDEV.NS", "MAHABANK.NS", "KTKBANK.NS", "DHOOTTRAN.NS"
+# Aapke high-conviction gems (Jo Nifty 500 ke bahar bhi ho sakte hain)
+CUSTOM_GEMS = [
+    "SYNCOMF.NS", "CUPID.NS", "GREAVESCOT.NS", "DPABHUSHAN.NS",
+    "RATNAVEER.NS", "IGIL.NS", "PCJEWELLER.NS", "LEMONTREE.NS",
+    "KITEX.NS", "HDFCBANK.NS", "STYLEBAAZA.NS", "J&KBANK.NS",
+    "THOMASCOOK.NS", "ZENTEC.NS", "TDPOWERSYS.NS", "BSE.NS",
+    "INDOMIM.NS", "AUGMONT.NS", "ZETWERK.NS"
 ]
 
 def get_ist_now():
     return datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
 
 def send_telegram(msg):
-    if not BOT_TOKEN or not CHAT_ID: return
+    if not BOT_TOKEN or not CHAT_ID:
+        return
     try:
-        requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json={"chat_id": CHAT_ID, "text": msg, "parse_mode": "Markdown"}, timeout=10)
-    except: pass
+        requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            json={"chat_id": CHAT_ID, "text": msg, "parse_mode": "Markdown"},
+            timeout=10
+        )
+    except Exception:
+        pass
+
+def get_news(sym):
+    try:
+        url = f"https://news.google.com/rss/search?q={sym}+stock+NSE&hl=en-IN&gl=IN&ceid=IN:en"
+        items = ET.fromstring(requests.get(url, timeout=4).content).findall('.//item')[:2]
+        return " | ".join([i.find('title').text.split(' - ')[0][:55] for i in items]) or "Order Block FVG Bounce"
+    except Exception:
+        return "SMC FVG + OB Reversal"
 
 def get_universe():
-    symbols = set(VIP_GEMS)
-    headers = {"User-Agent": "Mozilla/5.0"}
-    for url in [
-        "https://archives.nseindia.com/content/indices/ind_nifty500list.csv",
-        "https://archives.nseindia.com/content/indices/ind_niftymicrocap250_list.csv"
-    ]:
-        try:
-            r = requests.get(url, headers=headers, timeout=10)
-            if r.status_code == 200:
-                df_i = pd.read_csv(io.StringIO(r.text))
-                for s in df_i['Symbol'].dropna():
-                    if "DUMMY" not in s: symbols.add(f"{s}.NS")
-        except: pass
+    base_list = []
     try:
-        r = requests.get("https://archives.nseindia.com/content/equities/EQUITY_L.csv", headers=headers, timeout=12)
-        if r.status_code == 200:
-            df_eq = pd.read_csv(io.StringIO(r.text))
-            df_eq.columns = [c.strip() for c in df_eq.columns]
-            eq_only = df_eq[df_eq['SERIES'].astype(str).str.strip() == 'EQ']
-            for _, row in eq_only.iterrows():
-                dt_str = str(row.get('DATE OF LISTING', ''))
-                if any(yr in dt_str for yr in ['2024', '2025', '2026']):
-                    symbols.add(f"{str(row['SYMBOL']).strip()}.NS")
-    except: pass
-    return list(symbols)
-
-def get_smart_news(sym):
-    try:
-        url = f"https://news.google.com/rss/search?q={sym}+stock+NSE+when:4d&hl=en-IN&gl=IN&ceid=IN:en"
-        items = ET.fromstring(requests.get(url, timeout=4).content).findall('.//item')[:5]
-        titles = [i.find('title').text.split(' - ')[0][:65] for i in items if i.find('title') is not None]
-        combined = " ".join(titles).lower()
-        has_bear = any(w in combined for w in BEAR_WORDS)
-        blast_tags = []
-        for kw, badge in BLAST_CATALYSTS.items():
-            if kw in combined and badge not in blast_tags:
-                blast_tags.append(badge)
-        banner = " | ".join(blast_tags[:3]) if blast_tags else "Technical / Volume Setup"
-        summary = " | ".join(titles[:2]) if titles else "No Major News in Last 4 Days"
-        return summary, banner, has_bear, (len(blast_tags) > 0)
-    except:
-        return "Technical Setup", "Clean Chart", False, False
-
-def evaluate_goat_stock(ticker_raw):
-    clean_s = ticker_raw.upper().replace(".NS", "").strip()
-    sym = f"{clean_s}.NS"
-    try:
-        d_df = yf.download(sym, period="1y", interval="1d", progress=False).dropna()
-        n_df = yf.download("^NSEI", period="1mo", interval="1d", progress=False).dropna()
-        m_df = yf.download(sym, period="55d", interval="15m", progress=False).dropna()
-        if len(d_df) < 25: return f"❌ *{clean_s}* ka data nahi mila."
-
-        for x in [d_df, n_df, m_df]:
-            if isinstance(x.columns, pd.MultiIndex):
-                x.columns = x.columns.get_level_values(0)
-
-        c = d_df['Close'].values.astype(float)
-        h = d_df['High'].values.astype(float)
-        l = d_df['Low'].values.astype(float)
-        v = d_df['Volume'].values.astype(float)
-        cmp = round(c[-1], 2)
-
-        score, notes = 0, []
-
-        box_hi = np.max(h[max(0, len(h)-21):-1])
-        sma50  = np.mean(c[-min(50, len(c)):])
-        sma200 = np.mean(c[-min(200, len(c)):])
-        if cmp > sma50: score += 8
-        if cmp > sma200: score += 7
-        if cmp >= box_hi * 0.99: score += 10; notes.append("📦 Darvas Box Breakout ✅")
-        else: notes.append(f"📦 Box High: ₹{round(box_hi,1)}")
-
-        if len(c) >= 35:
-            prior_r  = (np.max(h[-31:-11]) - np.min(l[-31:-11])) / c[-11]
-            handle_r = (np.max(h[-11:-1]) - np.min(l[-11:-1])) / c[-2]
-            near_rim = cmp >= np.max(h[-min(60, len(h)):]) * 0.88
-            if handle_r <= prior_r or handle_r <= 0.10: score += 12; notes.append("☕ Tight Handle / Coil ✅")
-            if near_rim: score += 8; notes.append("🏆 Near Cup Rim (Clean Runway) ✅")
-        else:
-            score += 12; notes.append("🆕 Recent IPO Base")
-
-        v_avg20 = np.mean(v[-min(21, len(v)):-1]) if len(v) > 2 else v[-1]
-        vol_x   = round(v[-1] / max(1, v_avg20), 2)
-        turn_cr = round((v[-1] * cmp) / 1e7, 2)
-        if vol_x >= 3.0: score += 20; notes.append(f"🔥 Mega Vol {vol_x}x (₹{turn_cr}Cr) ✅")
-        elif vol_x >= 1.6: score += 14; notes.append(f"📊 Strong Vol {vol_x}x (₹{turn_cr}Cr) ✅")
-        elif vol_x >= 1.1: score += 6
-        else: notes.append(f"🐢 Weak Vol {vol_x}x")
-
-        news_txt, banner, has_bear, has_blast = get_smart_news(clean_s)
-        if has_bear: score -= 35; notes.append("🚨 BEAR/NEGATIVE NEWS FLAG!")
-        elif has_blast: score += 15; notes.append(f"📰 {banner} ✅")
-
-        nc = n_df['Close'].values.astype(float)
-        stk_1d = ((c[-1] / c[-2]) - 1) * 100
-        nif_1d = ((nc[-1] / nc[-2]) - 1) * 100
-        stk_5d = ((c[-1] / c[-min(6, len(c))]) - 1) * 100
-        nif_5d = ((nc[-1] / nc[-min(6, len(nc))]) - 1) * 100
-        alpha_5d = round(stk_5d - nif_5d, 2)
-        if (stk_1d - nif_1d) > 1.0 and alpha_5d > 2.0: score += 10; notes.append(f"⚡ Leader (+{alpha_5d}% vs Nifty 5D) ✅")
-        elif (stk_1d - nif_1d) > 0 or alpha_5d > 0: score += 5
-        else: notes.append(f"📉 Lagging Nifty ({alpha_5d}% 5D)")
-
-        rng = h[-1] - l[-1]
-        wick_r = (h[-1] - c[-1]) / rng if rng > 0 else 0
-        if wick_r <= 0.35 and stk_1d >= 0.8: score += 10
-        elif wick_r > 0.48: score -= 10; notes.append("⚠️ Big Upper Wick Trap!")
-
-        tr = np.maximum(h[1:] - l[1:], np.maximum(abs(h[1:] - c[:-1]), abs(l[1:] - c[:-1])))
-        atr_d = np.mean(tr[-min(14, len(tr)):])
-        handle_low = np.min(l[-min(5, len(l)):]) * 0.99
-        swing_sl = min(round(max(cmp - (1.4 * atr_d), handle_low, cmp * 0.945), 2), round(cmp * 0.972, 2))
-        sl_pct = round(((cmp - swing_sl) / cmp) * 100, 1)
-
-        rps = max(0.5, cmp - swing_sl)
-        qty = min(int(MAX_RISK_INR / rps), int(CAPITAL_INR / cmp))
-        if qty == 0 and cmp <= CAPITAL_INR: qty = 1
-        dep_cap = round(qty * cmp, 2)
-        max_rsk = round(qty * rps, 2)
-
-        mc_win, mc_loss = 0.0, 0.0
-        if len(m_df) > 50:
-            mc = m_df['Close'].values.astype(float)
-            rets = pd.Series(mc).pct_change().dropna().values
-            np.random.seed(42)
-            paths = cmp * np.cumprod(1 + np.random.choice(rets, size=(10000, 50), replace=True), axis=1)
-            tgt_p = cmp * 1.07
-            w_cnt, l_cnt = 0, 0
-            for row in paths:
-                ti = np.where(row >= tgt_p)[0]
-                si = np.where(row <= swing_sl)[0]
-                tf = ti[0] if len(ti) > 0 else 999
-                sf = si[0] if len(si) > 0 else 999
-                if tf < sf and tf < 999: w_cnt += 1
-                elif sf < tf and sf < 999: l_cnt += 1
-            mc_win, mc_loss = round(w_cnt/100, 1), round(l_cnt/100, 1)
-
-        if score >= 75 and not has_bear: verdict = "🏆 MUST BUY (GOAT SETUP)"
-        elif score >= 55 and not has_bear: verdict = "⚠️ WATCHLIST / WAIT PULLBACK"
-        else: verdict = "🛑 AVOID / TRAP (HIGH SL RISK)"
-        if turn_cr < 1.5: verdict = "🛑 AVOID (LOW LIQUIDITY < ₹1.5Cr)"
-
-        notes_str = "\n".join([f"• {n}" for n in notes])
-        return (
-            f"🐐 *GOAT ANALYSIS: {clean_s}* 🐐\n"
-            f"🎯 *Score:* `{score}/100` | ⚖️ *Verdict:* `{verdict}`\n"
-            f"───────────────────────\n"
-            f"📊 *PATTERN & ALPHA AUDIT:*\n{notes_str}\n"
-            f"⏳ *Time Machine (2D Odds +7% vs -{sl_pct}%):*\n"
-            f"• Target First: `{mc_win}%` | SL First: `{mc_loss}%`\n"
-            f"───────────────────────\n"
-            f"🛡️ *WICK-PROOF DHAN PLAN:*\n"
-            f"• *CMP:* `₹{cmp}` (`{round(stk_1d,2)}%` Today)\n"
-            f"• *Qty:* `{qty} Shares` (`₹{dep_cap}`)\n"
-            f"• *Swing SL:* `₹{swing_sl}` (`-{sl_pct}%` | Risk: `₹{max_rsk}`)\n"
-            f"• *Blue Breakeven:* `₹{round(cmp*1.03,2)}` (+3.0%)\n"
-            f"• *Targets:* `₹{round(cmp*1.07,2)}` (+7%) / `₹{round(cmp*1.12,2)}` (+12%)\n"
-            f"───────────────────────\n"
-            f"📰 *News:* {news_txt}"
+        r = requests.get(
+            "https://archives.nseindia.com/content/indices/ind_nifty500list.csv",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=10
         )
-    except Exception as e:
-        return f"⚠️ Error evaluating {clean_s}: {e}"
+        base_list = [f"{s}.NS" for s in pd.read_csv(io.StringIO(r.text))['Symbol'].dropna() if "DUMMY" not in s and "BAGMANE" not in s]
+    except Exception:
+        base_list = []
+    # Merge Nifty 500 + Custom Gems without duplicates
+    return list(dict.fromkeys(CUSTOM_GEMS + base_list))
 
-def check_telegram_commands():
-    global last_update_id
-    if not BOT_TOKEN or not CHAT_ID: return
-    try:
-        r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates", params={"offset": last_update_id + 1, "timeout": 1}, timeout=5).json()
-        for u in r.get("result", []):
-            last_update_id = u["update_id"]
-            msg = u.get("message", {})
-            if str(msg.get("chat", {}).get("id", "")) == str(CHAT_ID):
-                txt = msg.get("text", "").strip().upper()
-                if txt and not txt.startswith("/START"):
-                    tkr = txt.replace("/CHECK", "").replace("/", "").strip().split()[0]
-                    if len(tkr) >= 2 and tkr.isalnum():
-                        send_telegram(f"⏳ Running GOAT Audit for `{tkr}`...")
-                        send_telegram(evaluate_goat_stock(tkr))
-    except: pass
-
-def check_exact_tv_v5_ultra(df, expected_closed_start):
-    if len(df) < 120: return False, None
-    df_ist_idx = df.index.tz_convert('Asia/Kolkata').tz_localize(None) if df.index.tz is not None else df.index
-    df_c = df.copy()
-    df_c.index = df_ist_idx
-    current_bar_start = expected_closed_start + timedelta(minutes=15)
-    df_c = df_c[df_c.index < current_bar_start]
-    if len(df_c) < 120 or df_c.index[-1] != expected_closed_start:
-        return False, None
-
-    # Exact NSE 09:15 1-Hour Boundaries (100% TradingView Match!)
-    htf_c = df_c['Close'].resample('1h', offset='15min').last().dropna()
-    if len(htf_c) >= 50:
-        htf_e50  = htf_c.ewm(span=50, adjust=False).mean()
-        htf_bull = (htf_c > htf_e50).shift(1).fillna(True).reindex(df_c.index, method='ffill').fillna(True).values
-    else:
-        htf_bull = np.ones(len(df_c), dtype=bool)
-
-    closes = df_c['Close'].values.astype(float)
-    opens  = df_c['Open'].values.astype(float)
-    highs  = df_c['High'].values.astype(float)
-    lows   = df_c['Low'].values.astype(float)
-    vols   = df_c['Volume'].values.astype(float)
-
-    e20   = df_c['Close'].ewm(span=20, adjust=False).mean().values
-    e50   = df_c['Close'].ewm(span=50, adjust=False).mean().values
-    v_sma = df_c['Volume'].rolling(20).mean().values
-
-    hl  = df_c['High'] - df_c['Low']
-    hc  = (df_c['High'] - df_c['Close'].shift(1)).abs()
-    lc  = (df_c['Low'] - df_c['Close'].shift(1)).abs()
-    atr = pd.concat([hl, hc, lc], axis=1).max(axis=1).ewm(alpha=1/14, adjust=False).mean().values
-
-    # Exact TradingView Population Std (ddof=0)
-    bb_basis  = df_c['Close'].rolling(20).mean().values
-    bb_dev    = 2.0 * df_c['Close'].rolling(20).std(ddof=0).values
-    bb_width  = (bb_dev * 2) / bb_basis
-    bb_w_sma  = pd.Series(bb_width).rolling(30).mean().values
-    is_sq_arr = bb_width < (bb_w_sma * 0.90)
-
-    if not (40 < closes[-1] < 15000) or np.mean(vols[-20:] * closes[-20:]) < 1500000:
-        return False, None
-
-    ob_top, ob_bot = np.nan, np.nan
-    fvg_roof, fvg_floor = np.nan, np.nan
-    state, last_exit, entry_p, trail_sl = 0, -100, 0.0, 0.0
-    last_sweep_bar, last_fvg_bar, last_sq_bar = -100, -100, -100
-    is_be, profit_locked = False, False
-
-    target_idx = len(df_c) - 1
-
-    for i in range(55, target_idx + 1):
-        c, o, h, l, v = closes[i], opens[i], highs[i], lows[i], vols[i]
-        c1, o1, h1, l1 = closes[i-1], opens[i-1], highs[i-1], lows[i-1]
-        if np.isnan(v_sma[i]) or v_sma[i] == 0: continue
-
-        if (c1 < o1) and (c > h1) and (v > v_sma[i] * 1.35):
-            ob_top, ob_bot = h1, l1
-        elif not np.isnan(ob_bot) and c < ob_bot:
-            ob_top, ob_bot = np.nan, np.nan
-
-        recent_low = np.min(lows[max(0, i-10):i])
-        is_sweep = (l < recent_low) and (c > recent_low)
-        if is_sweep: last_sweep_bar = i
-        sweep_recent = (i - last_sweep_bar) <= 6
-
-        fvg_gap = ((l - highs[i-2]) / c) * 100
-        is_fvg = (l > highs[i-2]) and (fvg_gap >= 0.15) and (c1 > o1) and (vols[i-1] > v_sma[i-1] * 1.2)
-        if is_fvg:
-            fvg_roof, fvg_floor = l, highs[i-2]
-            last_fvg_bar = i
-        elif not np.isnan(fvg_floor) and c < fvg_floor:
-            fvg_roof, fvg_floor = np.nan, np.nan
-        fvg_defended = (not np.isnan(fvg_roof)) and (l <= fvg_roof) and (c >= fvg_floor)
-        fvg_recent = ((i - last_fvg_bar) <= 6) or fvg_defended
-
-        if not np.isnan(is_sq_arr[i]) and is_sq_arr[i]:
-            last_sq_bar = i
-        squeeze_past = (i - last_sq_bar) <= 10
-
-        inside_ob = (not np.isnan(ob_top)) and (not np.isnan(ob_bot)) and (l <= ob_top) and (c >= ob_bot)
-        rev_bar   = (c > o) and (c > c1)
-        trend_15  = (c > e50[i]) and (e20[i] > e50[i])
-        vol_ok    = v > (v_sma[i] * 1.15)
-
-        s_low = lows[i-7] if (i >= 14 and lows[i-7] == np.min(lows[i-14:i+1])) else np.nan
-        cur_atr = atr[i]
-        min_risk = max(1.8 * cur_atr, c * 0.022)
-        calc_sl = max(min(ob_bot * 0.99, c - min_risk) if not np.isnan(ob_bot) else (c - min_risk), c * 0.962)
-
-        be_reached = (state == 1) and (not is_be) and (h >= entry_p * 1.022)
-        new_hl     = (state == 1) and (not np.isnan(s_low)) and (s_low * 0.995 > trail_sl) and (s_low > entry_p * 1.01)
-        in_runner  = (state == 1) and (h >= entry_p * 1.055)
-        wide_floor = np.max(highs[max(0, i-14):i+1]) - (3.5 * cur_atr)
-
-        bear_disp = (c < o) and (c < l1) and (v > v_sma[i] * 1.3)
-        in_prof   = is_be or profit_locked
-        conf_down = (state == 1) and ((c < trail_sl and c < e20[i]) or (c < entry_p and l <= trail_sl) or (in_prof and c < e50[i] and bear_disp))
-
-        can_enter = (state == 0) and (i - last_exit >= 12)
-        base_buy  = can_enter and htf_bull[i] and trend_15 and inside_ob and rev_bar and vol_ok and (not np.isnan(ob_bot))
-        ultra_confl = (is_sweep or sweep_recent) and (is_fvg or fvg_recent)
-        is_ultra = base_buy and (ultra_confl or (v > v_sma[i] * 2.2 and squeeze_past))
-
-        cand_floor = max(trail_sl, entry_p * 1.003 if be_reached else 0.0, s_low * 0.995 if new_hl else 0.0, wide_floor if in_runner else 0.0)
-
-        if base_buy:
-            state, entry_p, is_be, profit_locked, trail_sl = 1, c, False, False, calc_sl
-            if i == target_idx and is_ultra:
-                tags = []
-                if is_sweep or sweep_recent: tags.append("Sweep✅")
-                if is_fvg or fvg_recent: tags.append("FVG✅")
-                if squeeze_past: tags.append("Squeeze✅")
-                return True, (c, v / v_sma[i], expected_closed_start.strftime("%H:%M"), " | ".join(tags))
-        elif conf_down:
-            state, last_exit, entry_p, is_be, profit_locked, trail_sl = 0, i, 0.0, False, False, 0.0
-        else:
-            if be_reached: is_be = True
-            if new_hl or in_runner: profit_locked = True
-            if state == 1: trail_sl = cand_floor
-
-    return False, None
-
-def scan_cycle(stocks, expected_closed):
+def build_daily_map(stocks):
+    """Downloads 6 months Daily data once at startup to calculate exact 50 EMA & Stage-2 Bull Status"""
+    daily_cache = {}
     for k in range(0, len(stocks), 80):
-        check_telegram_commands()
         batch = stocks[k:k+80]
         try:
-            data = yf.download(tickers=batch, period="55d", interval="15m", group_by="ticker", threads=True, progress=False, timeout=25)
+            data = yf.download(tickers=batch, period="6mo", interval="1d", group_by="ticker", threads=True, progress=False, timeout=25)
             for sym in batch:
                 try:
-                    df = (data[sym] if len(batch)>1 and sym in data.columns.get_level_values(0) else data.xs(sym, level=1, axis=1) if isinstance(data.columns, pd.MultiIndex) else data).dropna()
-                    clean_s = sym.replace(".NS", "")
-                    hit, info = check_exact_tv_v5_ultra(df, expected_closed)
-                    if hit:
-                        c, vx, ts, tag_str = info
-                        alert_key = f"{sym}_{ts}_{expected_closed.date()}"
-                        if alert_key in sent_alerts: continue
+                    df = (data[sym] if len(batch) > 1 and sym in data.columns.get_level_values(0) else data.xs(sym, level=1, axis=1) if isinstance(data.columns, pd.MultiIndex) else data).dropna()
+                    if len(df) < 55:
+                        continue
+                    df.index = pd.to_datetime(df.index).tz_localize(None).date
+                    e20 = df['Close'].ewm(span=20, adjust=False).mean()
+                    e50 = df['Close'].ewm(span=50, adjust=False).mean()
+                    c = df['Close']
+                    
+                    # Map each date to PREVIOUS completed day's indicators (Non-repainting [1] lookback)
+                    d_map = {}
+                    dates = list(df.index)
+                    for idx in range(1, len(dates)):
+                        d_close_prev = float(c.iloc[idx - 1])
+                        d_e20_prev = float(e20.iloc[idx - 1])
+                        d_e50_prev = float(e50.iloc[idx - 1])
+                        is_s2 = (d_close_prev > d_e50_prev) and (d_e20_prev >= d_e50_prev * 0.995)
+                        d_map[dates[idx]] = (is_s2, d_e50_prev)
+                    
+                    # Also store latest completed daily bar for today's live trading date
+                    last_c = float(c.iloc[-1])
+                    last_e20 = float(e20.iloc[-1])
+                    last_e50 = float(e50.iloc[-1])
+                    today_s2 = (last_c > last_e50) and (last_e20 >= last_e50 * 0.995)
+                    d_map["TODAY_LIVE"] = (today_s2, last_e50)
+                    daily_cache[sym] = d_map
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return daily_cache
+
+def evaluate_apex_titan_master(df, d_map):
+    if len(df) < 60 or not d_map:
+        return None
+
+    closes = df['Close'].values.astype(float)
+    opens = df['Open'].values.astype(float)
+    highs = df['High'].values.astype(float)
+    lows = df['Low'].values.astype(float)
+    vols = df['Volume'].values.astype(float)
+
+    if not (8 <= closes[-1] <= 10000) or np.mean(vols[-20:] * closes[-20:]) < 1000000:
+        return None
+
+    e20 = df['Close'].ewm(span=20, adjust=False).mean().values
+    e50 = df['Close'].ewm(span=50, adjust=False).mean().values
+    v_sma = df['Volume'].rolling(20).mean().values
+
+    hl = df['High'] - df['Low']
+    hc = (df['High'] - df['Close'].shift(1)).abs()
+    lc = (df['Low'] - df['Close'].shift(1)).abs()
+    atr = pd.concat([hl, hc, lc], axis=1).max(axis=1).ewm(alpha=1/14, adjust=False).mean().values
+
+    fvg_top, fvg_bot, ob_floor = np.nan, np.nan, np.nan
+    pos_state, last_exit, entry_p, struct_sl, peak_high, profit_stage = 0, -100, 0.0, 0.0, 0.0, 0
+
+    target_idx = len(df) - 2 if len(df) >= 2 else len(df) - 1
+    triggered_now, trigger_data = False, None
+
+    today_ist = get_ist_now().date()
+    dates_idx = pd.to_datetime(df.index).tz_localize(None).date
+
+    for i in range(52, target_idx + 1):
+        c, o, h, l, v = closes[i], opens[i], highs[i], lows[i], vols[i]
+        c1, o1, h1, l1, v1 = closes[i-1], opens[i-1], highs[i-1], lows[i-1], vols[i-1]
+        c2, o2, h2, l2 = closes[i-2], opens[i-2], highs[i-2], lows[i-2]
+
+        if np.isnan(v_sma[i]) or np.isnan(v_sma[i-1]) or v_sma[i-1] == 0:
+            continue
+
+        # 1. Exact Daily Macro Shield Lookup
+        bar_date = dates_idx[i]
+        if bar_date in d_map:
+            daily_s2, d_ema50 = d_map[bar_date]
+        elif bar_date >= today_ist and "TODAY_LIVE" in d_map:
+            daily_s2, d_ema50 = d_map["TODAY_LIVE"]
+        else:
+            daily_s2, d_ema50 = d_map.get("TODAY_LIVE", (True, c))
+
+        daily_stretch = ((c - d_ema50) / d_ema50) * 100.0 if d_ema50 > 0 else 0.0
+        macro_safe = daily_stretch <= 28.0
+
+        # 2. True Macro Displacement & FVG (Min 1.35% Candle + 1.95x Vol)
+        min_body_pct = ((c1 - o1) / o1) * 100.0 if o1 > 0 else 0.0
+        is_disp = (c1 > o1) and (min_body_pct >= 1.35) and (v1 >= v_sma[i-1] * 1.95)
+        has_fvg = (l > h2) and is_disp
+
+        if has_fvg:
+            fvg_top, fvg_bot = l, h2
+            if c2 < o2:
+                ob_floor = l2
+        else:
+            if not np.isnan(fvg_bot) and c < fvg_bot:
+                fvg_top, fvg_bot = np.nan, np.nan
+            if not np.isnan(ob_floor) and c < ob_floor:
+                ob_floor = np.nan
+
+        # 3. Rejection Wick Filter & Entry Check
+        no_upper_wick = (h - c) <= ((h - l) * 0.35) if (h - l) > 0 else True
+        inside_mit = (not np.isnan(fvg_top)) and (not np.isnan(ob_floor)) and (l <= fvg_top) and (c >= ob_floor)
+        bull_bounce = (c > o) and (c > c1) and (c > e20[i]) and no_upper_wick
+        can_enter = (i - last_exit >= 20)
+
+        master_buy = daily_s2 and macro_safe and can_enter and inside_mit and bull_bounce and (not np.isnan(ob_floor))
+        titan_buy = master_buy and (pos_state == 0)
+
+        # 4. Risk Management & Trailing State Machine
+        cur_atr = atr[i]
+        raw_ob_floor = ob_floor - (0.2 * cur_atr) if not np.isnan(ob_floor) else (l - (0.2 * cur_atr))
+        hard_capped_sl = max(raw_ob_floor, c * 0.975)
+
+        cur_high = max(peak_high, h) if pos_state == 1 else h
+        trade_gain = ((cur_high - entry_p) / entry_p) * 100.0 if (pos_state == 1 and entry_p > 0) else 0.0
+
+        calc_tier = 3 if trade_gain >= 12.0 else (2 if trade_gain >= 7.0 else (1 if trade_gain >= 3.5 else 0))
+        next_tier = max(profit_stage, calc_tier) if pos_state == 1 else 0
+
+        be_cand = entry_p * 1.008 if next_tier == 1 else (entry_p * 1.040 if next_tier == 2 else (entry_p * 1.080 if next_tier >= 3 else struct_sl))
+        struct_trail = np.min(lows[max(0, i-5):i+1]) - (0.2 * cur_atr)
+        valid_trail = struct_trail if (struct_trail > struct_sl and struct_trail < c) else struct_sl
+        next_sl = max(struct_sl, max(be_cand, valid_trail)) if pos_state == 1 else hard_capped_sl
+
+        trend_dead = (pos_state == 1) and (c < struct_sl) and (c < e50[i])
+        sl_breached = (pos_state == 1) and (l <= struct_sl)
+        is_exit = (pos_state == 1) and (trend_dead or sl_breached)
+
+        if titan_buy:
+            pos_state, entry_p, peak_high, profit_stage, struct_sl = 1, c, h, 0, hard_capped_sl
+            fvg_top = np.nan
+            if i == target_idx:
+                triggered_now = True
+                proj_target = c + (3.2 * (c - hard_capped_sl))
+                trigger_data = (c, hard_capped_sl, ob_floor, fvg_bot, v / v_sma[i], proj_target, str(df.index[i]))
+        elif is_exit:
+            pos_state, last_exit, entry_p, peak_high, profit_stage, struct_sl = 0, i, 0.0, 0.0, 0, 0.0
+        else:
+            if pos_state == 1:
+                peak_high = cur_high
+                profit_stage = next_tier
+                struct_sl = next_sl
+
+    return trigger_data if triggered_now else None
+
+def scan_cycle(active_stocks, daily_cache):
+    for k in range(0, len(active_stocks), 50):
+        batch = active_stocks[k:k+50]
+        try:
+            data = yf.download(tickers=batch, period="25d", interval="15m", group_by="ticker", threads=True, progress=False, timeout=20)
+            for sym in batch:
+                try:
+                    df = (data[sym] if len(batch) > 1 and sym in data.columns.get_level_values(0) else data.xs(sym, level=1, axis=1) if isinstance(data.columns, pd.MultiIndex) else data).dropna()
+                    res = evaluate_apex_titan_master(df, daily_cache.get(sym))
+                    if res:
+                        c, sl, ob_f, fvg_b, vx, tgt, ts = res
+                        alert_key = f"{sym}_{ts}"
+                        if alert_key in sent_alerts:
+                            continue
                         sent_alerts.add(alert_key)
-                        
-                        report = evaluate_goat_stock(clean_s)
-                        send_telegram(
-                            f"🚨🚀 *TRADINGVIEW EXACT ULTRA BLAST ({ts})* 🚀🚨\n"
-                            f"🔥 *Confluence:* `{tag_str}` | 📊 *Vol:* `{round(vx,1)}x`\n\n" + report
+                        clean_s = sym.replace(".NS", "")
+                        risk_pct = round(((c - sl) / c) * 100, 2)
+                        msg = (
+                            f"💎 *APEX TITAN MASTER BUY* 💎\n\n"
+                            f"📌 *Stock:* `{clean_s}`\n"
+                            f"💰 *Entry CMP:* ₹{round(c, 2)}\n"
+                            f"🟦 *Order Block Floor:* ₹{round(ob_f, 2)}\n"
+                            f"🛑 *Hard Capped SL:* ₹{round(sl, 2)} (-{risk_pct}%)\n"
+                            f"🔵 *+3.5% Profit Shield:* ₹{round(c * 1.035, 2)}\n"
+                            f"🎯 *Projected Blast Box:* ₹{round(tgt, 2)}\n"
+                            f"📊 *Volume:* {round(vx, 1)}x | ⏱️ *Candle:* {ts[11:16]}\n"
+                            f"📰 *News:* {get_news(clean_s)}"
                         )
-                except: continue
-        except: continue
+                        send_telegram(msg)
+                except Exception:
+                    continue
+        except Exception:
+            continue
 
 if __name__ == "__main__":
-    try:
-        r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates", params={"offset": -1}, timeout=5).json()
-        if r.get("result"): last_update_id = r["result"][-1]["update_id"]
-    except: pass
-
-    stocks = get_universe()
+    all_stocks = get_universe()
+    daily_cache = build_daily_map(all_stocks)
+    
+    # Filter live scan strictly to stocks passing TODAY's Stage-2 Bull & Macro Safe filter (3x Faster!)
+    active_stocks = [
+        sym for sym in all_stocks
+        if sym in daily_cache and daily_cache[sym].get("TODAY_LIVE", (False, 0))[0]
+    ]
+    
     start_t = time.time()
     send_telegram(
-        f"🎯 *EXACT TV V7.2 (CLOCK-SYNCED ULTRA BLAST + GOAT) LIVE!*\n"
-        f"🌐 Scanning *{len(stocks)} Stocks* at exact `:00`, `:15`, `:30`, `:45` candle closes!\n"
-        f"💬 Koi bhi stock check karne ke liye yahan naam bhejein (e.g. `CUPID`)."
+        f"🚀 *Apex Titan Master Bot LIVE!*\n"
+        f"Total Universe: {len(all_stocks)} | Today Stage-2 Qualified: *{len(active_stocks)} stocks*\n"
+        f"Har 15m candle close par 1:1 exact alert milega!"
     )
+
     while True:
-        ist_now = get_ist_now()
-        ist_naive = ist_now.replace(tzinfo=None)
-        if (ist_naive.hour > 15) or (ist_naive.hour == 15 and ist_naive.minute >= 32) or (time.time() - start_t >= 11700):
+        ist = get_ist_now()
+        if (ist.hour > 15) or (ist.hour == 15 and ist.minute >= 32) or (time.time() - start_t >= 12000):
             print("Session complete cleanly.")
             break
-            
-        current_bar_start = ist_naive.replace(minute=(ist_naive.minute // 15) * 15, second=0, microsecond=0)
-        expected_closed   = current_bar_start - timedelta(minutes=15)
-        secs_into_bar     = (ist_naive - current_bar_start).total_seconds()
-        
-        if secs_into_bar >= 25 and current_bar_start not in scanned_bars:
-            if (ist_naive.hour > 9 or (ist_naive.hour == 9 and ist_naive.minute >= 30)):
-                scan_cycle(stocks, expected_closed)
-            scanned_bars.add(current_bar_start)
-            
-        check_telegram_commands()
-        time.sleep(10)
+        # Active Market Hours Check (09:15 AM to 03:30 PM IST)
+        if (ist.hour > 9) or (ist.hour == 9 and ist.minute >= 16):
+            scan_cycle(active_stocks, daily_cache)
+        time.sleep(35)
