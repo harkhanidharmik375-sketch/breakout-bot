@@ -1,15 +1,17 @@
-name: Apex SMC V4.1 Live Runner
+name: Apex Titan Master Live Runner
 
 on:
   schedule:
-    # 03:30 UTC = 09:00 AM IST (Runs 6 hours non-stop through 3:30 PM!)
+    # Morning Session: 09:00 AM IST (15 min early boot to kill GitHub cron lag!)
     - cron: '30 3 * * 1-5'
+    # Afternoon Session: 12:30 PM IST
+    - cron: '0 7 * * 1-5'
   workflow_dispatch:
 
 jobs:
   run-live-engine:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 240
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -22,7 +24,7 @@ jobs:
       - name: Install Dependencies
         run: pip install -r requirements.txt
 
-      - name: Run 6-Hour Cloud Loop
+      - name: Run Live Cloud Scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
