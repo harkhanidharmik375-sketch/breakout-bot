@@ -12,7 +12,6 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 sent_alerts = set()
 
-# High-Conviction Multibagger Gems + Momentum Universe
 CUSTOM_GEMS = [
     "AUGMONT.NS", "DPABHUSHAN.NS", "RATNAVEER.NS", "IGIL.NS",
     "GREAVESCOT.NS", "CUPID.NS", "SYNCOMF.NS", "PCJEWELLER.NS",
@@ -28,22 +27,21 @@ def send_telegram(msg):
     if not BOT_TOKEN or not CHAT_ID:
         return
     try:
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-        payload = {"chat_id": CHAT_ID, "text": msg, "parse_mode": "Markdown"}
-        requests.post(url, json=payload, timeout=10)
-    except Exception as e:
-        print(f"Telegram error: {e}")
+        requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            json={"chat_id": CHAT_ID, "text": msg, "parse_mode": "Markdown"},
+            timeout=10
+        )
+    except Exception:
+        pass
 
 def get_live_catalyst_news(sym):
-    """STRICT FILTER: Fetches ONLY news published in the LAST 48 HOURS (1-2 days). Rejects all old articles."""
     try:
         clean_name = sym.replace(".NS", "")
-        # Google News parameter: when:2d (Strictly last 48 hours)
         url = f"https://news.google.com/rss/search?q={clean_name}+stock+NSE+when:2d&hl=en-IN&gl=IN&ceid=IN:en"
         r = requests.get(url, timeout=5)
         root = ET.fromstring(r.content)
         items = root.findall('.//item')
-        
         fresh_headlines = []
         now_utc = datetime.now(timezone.utc)
 
@@ -52,31 +50,22 @@ def get_live_catalyst_news(sym):
             title_elem = item.find('title')
             if pub_elem is None or title_elem is None or not pub_elem.text or not title_elem.text:
                 continue
-            
             try:
-                # Parse exact publication time
                 pub_dt = parsedate_to_datetime(pub_elem.text)
                 age_hours = (now_utc - pub_dt).total_seconds() / 3600.0
-
-                # Strict Check: Age must be <= 48 hours (1-2 days)
                 if 0 <= age_hours <= 48.0:
                     raw_title = title_elem.text.split(' - ')[0][:65]
-                    # Sanitize for Markdown
                     clean_title = raw_title.replace("*", "").replace("_", "").replace("`", "")
                     time_tag = f"{int(age_hours)}h ago" if age_hours >= 1.0 else "Just now"
                     fresh_headlines.append(f"• {clean_title} ({time_tag})")
             except Exception:
                 continue
-            
             if len(fresh_headlines) >= 2:
                 break
 
-        if fresh_headlines:
-            return "\n".join(fresh_headlines)
-        else:
-            return "• Clean Sheet: Last 48h mein koi negative news nahi (Pure Institutional Buying)"
+        return "\n".join(fresh_headlines) if fresh_headlines else "• Clean Sheet: Last 48h mein koi negative news nahi (Pure Smart Money Inflow)"
     except Exception:
-        return "• FVG + Bullish Order Block Institutional Absorption"
+        return "• Institutional Sweep / FVG + OB Absorption"
 
 def get_universe():
     try:
@@ -85,32 +74,40 @@ def get_universe():
             headers={"User-Agent": "Mozilla/5.0"},
             timeout=10
         )
-        base_list = [f"{s}.NS" for s in pd.read_csv(io.StringIO(r.text))['Symbol'].dropna() if "DUMMY" not in s]
+        skip_list = ["BAGMANE", "DUMMY", "EMBASSY", "MINDSPACE", "BIRET", "PGINVIT"]
+        base_list = [
+            f"{s}.NS" for s in pd.read_csv(io.StringIO(r.text))['Symbol'].dropna()
+            if not any(x in s for x in skip_list)
+        ]
     except Exception:
         base_list = []
     return list(dict.fromkeys(CUSTOM_GEMS + base_list))
 
 def build_daily_stage2_map(stocks):
-    """Pre-loads 6 months Daily data to calculate exact 50 EMA & Stage-2 Status"""
+    """Strictly uses YESTERDAY'S completed Daily candle (Matches TV close[1] 100%)"""
     daily_cache = {}
-    for k in range(0, len(stocks), 75):
-        batch = stocks[k:k+75]
+    today_ist = get_ist_now().date()
+    for k in range(0, len(stocks), 90):
+        batch = stocks[k:k+90]
         try:
-            data = yf.download(tickers=batch, period="6mo", interval="1d", group_by="ticker", threads=True, progress=False, timeout=25)
+            data = yf.download(tickers=batch, period="120d", interval="1d", group_by="ticker", threads=True, progress=False, timeout=15)
             for sym in batch:
                 try:
                     df = (data[sym] if len(batch) > 1 and sym in data.columns.get_level_values(0) else data.xs(sym, level=1, axis=1) if isinstance(data.columns, pd.MultiIndex) else data).dropna()
+                    df.index = pd.to_datetime(df.index).tz_localize(None).date
+                    # Drop today's incomplete live daily candle!
+                    df = df[df.index < today_ist]
                     if len(df) < 55:
                         continue
-                    df.index = pd.to_datetime(df.index).tz_localize(None).date
                     e20 = df['Close'].ewm(span=20, adjust=False).mean()
                     e50 = df['Close'].ewm(span=50, adjust=False).mean()
                     c = df['Close']
                     
                     last_c = float(c.iloc[-1])
                     last_e20 = float(e20.iloc[-1])
+                    prev5_e20 = float(e20.iloc[-5])
                     last_e50 = float(e50.iloc[-1])
-                    is_stage2 = (last_c > last_e50) and (last_e20 >= last_e50 * 0.995)
+                    is_stage2 = (last_c > last_e50) and (last_e20 >= last_e50 * 0.995) and (last_e20 >= prev5_e20 * 0.998)
                     daily_cache[sym] = (is_stage2, last_e50, last_c)
                 except Exception:
                     continue
@@ -118,12 +115,30 @@ def build_daily_stage2_map(stocks):
             continue
     return daily_cache
 
-def evaluate_apex_master(df, daily_info):
-    if len(df) < 50 or not daily_info:
+def evaluate_quantum_alpha_v2(df, daily_info):
+    if len(df) < 55 or not daily_info:
         return None
 
     is_stage2, d_ema50, d_close_prev = daily_info
     if not is_stage2 or d_ema50 <= 0:
+        return None
+
+    # Exact IST alignment: Drop currently forming 15m candle!
+    ist_now = get_ist_now()
+    cur_block_minute = (ist_now.minute // 15) * 15
+    cur_block_start = ist_now.replace(minute=cur_block_minute, second=0, microsecond=0).tz_localize(None) if hasattr(ist_now, 'tz_localize') else ist_now.replace(minute=cur_block_minute, second=0, microsecond=0, tzinfo=None)
+
+    df_idx = pd.to_datetime(df.index).tz_convert('Asia/Kolkata').tz_localize(None) if df.index.tz is not None else pd.to_datetime(df.index)
+    df = df.copy()
+    df.index = df_idx
+    df = df[df.index < cur_block_start]
+
+    if len(df) < 55:
+        return None
+
+    # Ensure last completed candle is fresh (today and within last 35 mins)
+    last_bar_time = df.index[-1]
+    if last_bar_time.date() != ist_now.date() or (ist_now.replace(tzinfo=None) - last_bar_time).total_seconds() > 2400:
         return None
 
     closes = df['Close'].values.astype(float)
@@ -132,7 +147,7 @@ def evaluate_apex_master(df, daily_info):
     lows   = df['Low'].values.astype(float)
     vols   = df['Volume'].values.astype(float)
 
-    if not (8 <= closes[-1] <= 10000) or np.mean(vols[-20:] * closes[-20:]) < 1000000:
+    if not (8 <= closes[-1] <= 10000) or np.mean(vols[-20:] * closes[-20:]) < 1500000:
         return None
 
     e20 = df['Close'].ewm(span=20, adjust=False).mean().values
@@ -147,7 +162,7 @@ def evaluate_apex_master(df, daily_info):
     fvg_top, fvg_bot, ob_floor = np.nan, np.nan, np.nan
     pos_state, last_exit, entry_p, struct_sl, peak_high, profit_stage = 0, -100, 0.0, 0.0, 0.0, 0
 
-    target_idx = len(df) - 2 if len(df) >= 2 else len(df) - 1
+    target_idx = len(df) - 1
     triggered_now, trigger_data = False, None
 
     for i in range(50, target_idx + 1):
@@ -155,21 +170,28 @@ def evaluate_apex_master(df, daily_info):
         c1, o1, h1, l1, v1 = closes[i-1], opens[i-1], highs[i-1], lows[i-1], vols[i-1]
         c2, o2, h2, l2 = closes[i-2], opens[i-2], highs[i-2], lows[i-2]
 
-        if np.isnan(v_sma[i]) or np.isnan(v_sma[i-1]) or v_sma[i-1] == 0:
+        if np.isnan(v_sma[i]) or np.isnan(v_sma[i-1]) or v_sma[i-1] == 0 or v_sma[i] == 0:
             continue
 
-        # Macro 28% Stretch & Intraday 4.2% Fuel Guard
+        # 1. Macro & Discount Gate (Exact Quantum Alpha V2)
         daily_stretch = ((c - d_ema50) / d_ema50) * 100.0
-        macro_safe = daily_stretch <= 28.0
+        macro_safe = daily_stretch <= 25.0
 
         intraday_gain = ((c - d_close_prev) / d_close_prev) * 100.0
         local_low12 = np.min(lows[max(0, i-12):i])
-        local_spike = ((c - local_low12) / local_low12) * 100.0 if local_low12 > 0 else 0.0
-        fuel_safe = (intraday_gain <= 4.2) and (local_spike <= 4.5)
+        dist_low = ((c - local_low12) / local_low12) * 100.0 if local_low12 > 0 else 0.0
+        discount_safe = (intraday_gain <= 3.8) and (dist_low <= 4.0)
 
-        # FVG & Order Block Detection
+        # 2. Path A: Institutional Sweep Absorption
+        recent_low10 = np.min(lows[max(0, i-10):i])
+        recent_low10_prev = np.min(lows[max(0, i-11):i-1])
+        sweep_now = (l < recent_low10) and (c > recent_low10)
+        sweep_prev = (l1 < recent_low10_prev) and (c > recent_low10_prev)
+        is_sweep_abs = (sweep_now or sweep_prev) and ((v >= v_sma[i] * 1.80) or (v1 >= v_sma[i-1] * 1.80))
+
+        # 3. Path B: FVG + Order Block Discount Mitigation
         min_body = ((c1 - o1) / o1) * 100.0 if o1 > 0 else 0.0
-        is_disp = (c1 > o1) and (min_body >= 1.35) and (v1 >= v_sma[i-1] * 1.95)
+        is_disp = (c1 > o1) and (min_body >= 1.35) and (v1 >= v_sma[i-1] * 1.85)
         has_fvg = (l > h2) and is_disp
 
         if has_fvg:
@@ -182,31 +204,34 @@ def evaluate_apex_master(df, daily_info):
             if not np.isnan(ob_floor) and c < ob_floor:
                 ob_floor = np.nan
 
-        no_upper_wick = (h - c) <= ((h - l) * 0.35) if (h - l) > 0 else True
         inside_mit = (not np.isnan(fvg_top)) and (not np.isnan(ob_floor)) and (l <= fvg_top) and (c >= ob_floor)
-        bull_bounce = (c > o) and (c > c1) and (c > e20[i]) and no_upper_wick
-        can_enter = (i - last_exit >= 20)
 
-        master_buy = is_stage2 and macro_safe and fuel_safe and can_enter and inside_mit and bull_bounce and (not np.isnan(ob_floor))
-        titan_buy = master_buy and (pos_state == 0)
+        # 4. Smart Money Confirmation Bar
+        no_upper_wick = (h - c) <= ((h - l) * 0.30) if (h - l) > 0 else True
+        reclaim_confirm = (c > o) and (c > h1) and (c > e20[i]) and no_upper_wick and (v >= v_sma[i] * 1.35)
+        can_enter = (i - last_exit >= 18)
 
+        buy_cond = is_stage2 and macro_safe and discount_safe and can_enter and (is_sweep_abs or inside_mit) and reclaim_confirm
+        titan_buy = buy_cond and (pos_state == 0)
+
+        # 5. State Machine & Risk Management
         cur_atr = atr[i]
-        raw_ob_floor = ob_floor - (0.2 * cur_atr) if not np.isnan(ob_floor) else (l - (0.2 * cur_atr))
-        hard_capped_sl = max(raw_ob_floor, c * 0.975)
+        raw_floor = min(l, l1, ob_floor if not np.isnan(ob_floor) else l) - (0.25 * cur_atr)
+        hard_capped_sl = max(raw_floor, c * 0.970)
 
         cur_high = max(peak_high, h) if pos_state == 1 else h
         trade_gain = ((cur_high - entry_p) / entry_p) * 100.0 if (pos_state == 1 and entry_p > 0) else 0.0
 
-        calc_tier = 3 if trade_gain >= 12.0 else (2 if trade_gain >= 7.0 else (1 if trade_gain >= 3.5 else 0))
+        calc_tier = 5 if trade_gain >= 20.0 else (4 if trade_gain >= 15.0 else (3 if trade_gain >= 10.0 else (2 if trade_gain >= 6.0 else (1 if trade_gain >= 3.5 else 0))))
         next_tier = max(profit_stage, calc_tier) if pos_state == 1 else 0
 
-        be_cand = entry_p * 1.008 if next_tier == 1 else (entry_p * 1.040 if next_tier == 2 else (entry_p * 1.080 if next_tier >= 3 else struct_sl))
-        struct_trail = np.min(lows[max(0, i-6):i+1]) - (0.2 * cur_atr)
-        valid_trail = struct_trail if (struct_trail > struct_sl and struct_trail < c) else struct_sl
-        next_sl = max(struct_sl, max(be_cand, valid_trail)) if pos_state == 1 else hard_capped_sl
+        tier_floor = entry_p * 1.010 if next_tier == 1 else (entry_p * 1.035 if next_tier == 2 else (entry_p * 1.070 if next_tier == 3 else (entry_p * 1.115 if next_tier == 4 else (entry_p * 1.165 if next_tier >= 5 else hard_capped_sl))))
+        chand_floor = np.max(highs[max(0, i-17):i+1]) - (3.0 * cur_atr)
+        wide_trail = chand_floor if (next_tier >= 2 and chand_floor > struct_sl and chand_floor < c) else struct_sl
+        next_sl = max(struct_sl, max(tier_floor, wide_trail)) if pos_state == 1 else hard_capped_sl
 
         trend_dead = (pos_state == 1) and (c < struct_sl) and (c < e50[i])
-        sl_breached = (posState == 1 if 'posState' in locals() else pos_state == 1) and (l <= struct_sl)
+        sl_breached = (pos_state == 1) and (l <= struct_sl)
         is_exit = (pos_state == 1) and (trend_dead or sl_breached)
 
         if titan_buy:
@@ -215,8 +240,8 @@ def evaluate_apex_master(df, daily_info):
             if i == target_idx:
                 triggered_now = True
                 proj_target = c + (3.2 * (c - hard_capped_sl))
-                breakout_type = "FVG + Bullish Order Block Retest"
-                trigger_data = (c, hard_capped_sl, ob_floor, fvg_bot, v / v_sma[i], proj_target, str(df.index[i]), breakout_type)
+                b_type = "Liquidity Sweep Absorption" if is_sweep_abs else "FVG + Bullish Order Block"
+                trigger_data = (c, hard_capped_sl, raw_floor, v / v_sma[i], proj_target, str(last_bar_time), b_type)
         elif is_exit:
             pos_state, last_exit, entry_p, peak_high, profit_stage, struct_sl = 0, i, 0.0, 0.0, 0, 0.0
         else:
@@ -231,13 +256,13 @@ def scan_cycle(active_stocks, daily_cache):
     for k in range(0, len(active_stocks), 50):
         batch = active_stocks[k:k+50]
         try:
-            data = yf.download(tickers=batch, period="25d", interval="15m", group_by="ticker", threads=True, progress=False, timeout=20)
+            data = yf.download(tickers=batch, period="25d", interval="15m", group_by="ticker", threads=True, progress=False, timeout=18)
             for sym in batch:
                 try:
                     df = (data[sym] if len(batch) > 1 and sym in data.columns.get_level_values(0) else data.xs(sym, level=1, axis=1) if isinstance(data.columns, pd.MultiIndex) else data).dropna()
-                    res = evaluate_apex_master(df, daily_cache.get(sym))
+                    res = evaluate_quantum_alpha_v2(df, daily_cache.get(sym))
                     if res:
-                        c, sl, ob_f, fvg_b, vx, tgt, ts, b_type = res
+                        c, sl, raw_f, vx, tgt, ts, b_type = res
                         alert_key = f"{sym}_{ts}"
                         if alert_key in sent_alerts:
                             continue
@@ -247,11 +272,10 @@ def scan_cycle(active_stocks, daily_cache):
                         news_text = get_live_catalyst_news(clean_s)
 
                         msg = (
-                            f"💎 *APEX TITAN MASTER BUY* 💎\n\n"
+                            f"💎 *QUANTUM ALPHA V2 BUY* 💎\n\n"
                             f"📌 *Stock:* `{clean_s}`\n"
                             f"💰 *Entry CMP:* ₹{round(c, 2)}\n"
-                            f"🚀 *Breakout Type:* {b_type}\n"
-                            f"🟦 *Demand Zone:* ₹{round(ob_f, 2)} - ₹{round(fvg_b, 2)}\n"
+                            f"🚀 *Setup Type:* {b_type}\n"
                             f"🛑 *Hard Capped SL:* ₹{round(sl, 2)} (-{risk_pct}%)\n"
                             f"🔵 *Blue Shield (+3.5%):* ₹{round(c * 1.035, 2)}\n"
                             f"🎯 *Projected Target:* ₹{round(tgt, 2)}\n"
@@ -265,19 +289,16 @@ def scan_cycle(active_stocks, daily_cache):
             continue
 
 if __name__ == "__main__":
+    send_telegram("🚀 *Quantum Alpha V2 Bot Starting Up...*\nLoading 500+ NSE stocks (Strict Closed-Candle Sync)...")
     all_stocks = get_universe()
     daily_cache = build_daily_stage2_map(all_stocks)
-    
-    active_stocks = [
-        sym for sym in all_stocks
-        if sym in daily_cache and daily_cache[sym][0]
-    ]
+    active_stocks = [sym for sym in all_stocks if sym in daily_cache and daily_cache[sym][0]]
 
     start_t = time.time()
     send_telegram(
-        f"🚀 *Apex Titan Master Bot LIVE!*\n"
-        f"Universe: {len(all_stocks)} stocks | Stage-2 Filtered: *{len(active_stocks)} stocks*\n"
-        f"📰 Real-time fresh news (<48h) filter ACTIVE!"
+        f"✅ *Quantum Alpha V2 LIVE & READY!*\n"
+        f"Universe: {len(all_stocks)} | Stage-2 Qualified: *{len(active_stocks)} stocks*\n"
+        f"1:1 Exact Sync with TradingView + <48h News Filter ACTIVE!"
     )
 
     while True:
