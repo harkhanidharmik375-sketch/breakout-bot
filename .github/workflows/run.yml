@@ -2,9 +2,9 @@ name: Apex Titan Master Live Runner
 
 on:
   schedule:
-    # Morning Session: 09:00 AM IST (15 min early boot to kill GitHub cron lag!)
+    # Subah 09:00 AM IST par automatic boot (GitHub lag se pehle ready!)
     - cron: '30 3 * * 1-5'
-    # Afternoon Session: 12:30 PM IST
+    # Dopahar 12:30 PM IST second session
     - cron: '0 7 * * 1-5'
   workflow_dispatch:
 
@@ -22,7 +22,8 @@ jobs:
           python-version: '3.10'
 
       - name: Install Dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install yfinance pandas numpy requests
 
       - name: Run Live Cloud Scanner
         env:
